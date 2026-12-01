@@ -1,0 +1,46 @@
+import { http } from "@/utils/request";
+import type {
+  Company,
+  Employee,
+  EmployeeShopCharge,
+  Shop,
+  SysDict,
+  Warehouse,
+} from "@/types/api";
+
+export const orgApi = {
+  getCompany: () => http.get<Company>("/org/company"),
+  updateCompany: (data: Partial<Company>) => http.put<Company>("/org/company", data),
+
+  listShops: (platform?: string) => http.get<Shop[]>("/org/shops", platform ? { platform } : undefined),
+  createShop: (data: Partial<Shop>) => http.post<Shop>("/org/shops", data),
+  updateShop: (id: number, data: Partial<Shop>) => http.put<Shop>(`/org/shops/${id}`, data),
+  deleteShop: (id: number) => http.delete(`/org/shops/${id}`),
+
+  listWarehouses: () => http.get<Warehouse[]>("/org/warehouses"),
+  createWarehouse: (data: Partial<Warehouse>) => http.post<Warehouse>("/org/warehouses", data),
+  updateWarehouse: (id: number, data: Partial<Warehouse>) =>
+    http.put<Warehouse>(`/org/warehouses/${id}`, data),
+  deleteWarehouse: (id: number) => http.delete(`/org/warehouses/${id}`),
+
+  listEmployees: (status?: number) =>
+    http.get<Employee[]>("/org/employees", status !== undefined ? { status } : undefined),
+  createEmployee: (data: Partial<Employee>) => http.post<Employee>("/org/employees", data),
+  updateEmployee: (id: number, data: Partial<Employee>) =>
+    http.put<Employee>(`/org/employees/${id}`, data),
+  deleteEmployee: (id: number) => http.delete(`/org/employees/${id}`),
+
+  listShopCharges: (params?: Record<string, unknown>) =>
+    http.get<EmployeeShopCharge[]>("/org/shop-charges", params),
+  createShopCharge: (data: Record<string, unknown>) =>
+    http.post<EmployeeShopCharge>("/org/shop-charges", data),
+  deactivateShopCharge: (id: number) =>
+    http.patch<EmployeeShopCharge>(`/org/shop-charges/${id}/deactivate`),
+  deleteShopCharge: (id: number) => http.delete(`/org/shop-charges/${id}`),
+
+  listDicts: (dictType?: string) =>
+    http.get<SysDict[]>("/org/dicts", dictType ? { dict_type: dictType } : undefined),
+  createDict: (data: Partial<SysDict>) => http.post<SysDict>("/org/dicts", data),
+  updateDict: (id: number, data: Partial<SysDict>) => http.put<SysDict>(`/org/dicts/${id}`, data),
+  deleteDict: (id: number) => http.delete(`/org/dicts/${id}`),
+};

@@ -1,0 +1,219 @@
+"""Regression tests for P0 security (IDOR, global tenant write guard) and data integrity."""
+
+from __future__ import annotations
+
+from datetime import date, timedelta
+
+
+def test_idor_and_global_catalog_write_protection(client, auth_headers):
+    # Create global SPU (super admin allowed)
+    global_spu = client.post(
+        "/api/v1/products/spus",
+        headers=auth_headers,
+        json={"product_name": "全局共享透明质酸钠", "is_global": True},
+    ).get_json()["data"]
+    assert global_spu["company_id"] == 0
+
+    # Tenant cannot modify or delete global SPU (company_id=0)
+    assert (
+        client.put(
+            f"/api/v1/products/spus/{global_spu['id']}",
+            headers=auth_headers,
+            json={"product_name": "篡改名称"},
+        ).status_code
+        == 404
+    )
+    assert (
+        client.delete(
+            f"/api/v1/products/spus/{global_spu['id']}",
+            headers=auth_headers,
+        ).status_code
+        == 404
+    )
+
+    # Create two employees + SELF-scoped sales user for emp2
+    emp1 = client.post(
+        "/api/v1/org/employees", headers=auth_headers, json={"name": "销售甲"}
+    ).get_json()["data"]
+    emp2 = client.post(
+        "/api/v1/org/employees", headers=auth_headers, json={"name": "销售乙"}
+    ).get_json()["data"]
+    shop = client.post(
+        "/api/v1/org/shops",
+        headers=auth_headers,
+        json={"shop_name": "测试店", "platform": "OFFLINE"},
+    ).get_json()["data"]
+    sku = client.post(
+        "/api/v1/products/skus",
+        headers=auth_headers,
+        json={"product_id": global_spu["id"], "package_size": "1kg", "sku_code": "IDOR-SKU"},
+    ).get_json()["data"]
+
+    order_emp1 = client.post(
+        "/api/v1/orders",
+        headers=auth_headers,
+        json={
+            "shop_id": shop["id"],
+            "employee_id": emp1["id"],
+            "items": [{"sku_id": sku["id"], "quantity": "1", "unit_price": "500.00"}],
+        },
+    ).get_json()["data"]
+
+    # Create SELF user for emp2 with order:write perm
+    perm = client.post(
+        "/api/v1/auth/permissions",
+        headers=auth_headers,
+        json={"perm_code": "order:write", "perm_name": "写订单", "resource": "order", "action": "write"},
+    ).get_json()["data"]
+    role = client.post(
+        "/api/v1/auth/roles",
+        headers=auth_headers,
+        json={"role_code": "self_sales", "role_name": "普通销售", "data_scope": "SELF"},
+    ).get_json()["data"]
+    client.post(
+        f"/api/v1/auth/roles/{role['id']}/permissions",
+        headers=auth_headers,
+        json={"ids": [perm["id"]]},
+    )
+    client.post(
+        "/api/v1/auth/users",
+        headers=auth_headers,
+        json={
+            "username": "sales_b",
+            "password": "Password123!",
+            "employee_id": emp2["id"],
+            "data_scope": "SELF",
+            "role_ids": [role["id"]],
+        },
+    )
+    tok_b = client.post(
+        "/api/v1/auth/login",
+        json={"company_code": "XC001", "username": "sales_b", "password": "Password123!"},
+    ).get_json()["data"]["access_token"]
+    headers_b = {"Authorization": f"Bearer {tok_b}"}
+
+    # emp2 must be blocked from viewing or cancelling emp1's order (IDOR -> 403)
+    assert client.get(f"/api/v1/orders/{order_emp1['id']}", headers=headers_b).status_code == 403
+    assert client.patch(f"/api/v1/orders/{order_emp1['id']}/cancel", headers=headers_b).status_code == 403
+
+
+def test_partial_ship_cumulative_return_limit_and_delete_order_count(client, auth_headers):
+    future_expire = (date.today() + timedelta(days=200)).isoformat()
+    shop = client.post(
+        "/api/v1/org/shops",
+        headers=auth_headers,
+        json={"shop_name": "一致性测试店", "platform": "1688"},
+    ).get_json()["data"]
+    wh = client.post(
+        "/api/v1/org/warehouses",
+        headers=auth_headers,
+        json={"warehouse_code": "WH-INT", "warehouse_name": "一致性仓"},
+    ).get_json()["data"]
+    supplier = client.post(
+        "/api/v1/partners/suppliers",
+        headers=auth_headers,
+        json={"supplier_name": "一致性供应商"},
+    ).get_json()["data"]
+    spu = client.post(
+        "/api/v1/products/spus",
+        headers=auth_headers,
+        json={"product_name": "一致性原料"},
+    ).get_json()["data"]
+    sku = client.post(
+        "/api/v1/products/skus",
+        headers=auth_headers,
+        json={"product_id": spu["id"], "package_size": "1kg", "sku_code": "INT-1KG"},
+    ).get_json()["data"]
+    client.post(
+        "/api/v1/inventory/inbound",
+        headers=auth_headers,
+        json={
+            "warehouse_id": wh["id"],
+            "sku_id": sku["id"],
+            "supplier_id": supplier["id"],
+            "batch_no": "LOT-INT",
+            "qty": "20",
+            "purchase_price": "100.00",
+            "expire_date": future_expire,
+        },
+    )
+    customer = client.post(
+        "/api/v1/partners/customers",
+        headers=auth_headers,
+        json={"customer_name": "一致性客户"},
+    ).get_json()["data"]
+
+    # Order 1: PENDING then soft-deleted -> customer.order_count must go back to 0
+    o_del = client.post(
+        "/api/v1/orders",
+        headers=auth_headers,
+        json={
+            "shop_id": shop["id"],
+            "customer_id": customer["id"],
+            "items": [{"sku_id": sku["id"], "quantity": "2", "unit_price": "200.00"}],
+        },
+    ).get_json()["data"]
+    assert client.delete(f"/api/v1/orders/{o_del['id']}", headers=auth_headers).status_code == 200
+    c_after_del = client.get(
+        f"/api/v1/partners/customers/{customer['id']}", headers=auth_headers
+    ).get_json()["data"]
+    assert c_after_del["order_count"] == 0
+
+    # Order 2: qty 5 -> partial ship 2 keeps order_status != DELIVERED; ship remaining 3 -> DELIVERED
+    o2 = client.post(
+        "/api/v1/orders",
+        headers=auth_headers,
+        json={
+            "shop_id": shop["id"],
+            "customer_id": customer["id"],
+            "items": [{"sku_id": sku["id"], "quantity": "5", "unit_price": "200.00"}],
+        },
+    ).get_json()["data"]
+    item_id = o2["items"][0]["id"]
+
+    client.post(
+        "/api/v1/fulfillment/deliveries",
+        headers=auth_headers,
+        json={
+            "order_id": o2["id"],
+            "warehouse_id": wh["id"],
+            "items": [{"order_item_id": item_id, "quantity": "2"}],
+        },
+    )
+    o2_mid = client.get(f"/api/v1/orders/{o2['id']}", headers=auth_headers).get_json()["data"]
+    assert o2_mid["order_status"] != "DELIVERED"
+
+    # Attempting to return 3 when only 2 were shipped must fail
+    bad_ret = client.post(
+        "/api/v1/fulfillment/returns",
+        headers=auth_headers,
+        json={
+            "order_id": o2["id"],
+            "warehouse_id": wh["id"],
+            "items": [{"order_item_id": item_id, "return_qty": "3", "return_type": 1, "quality_status": 1}],
+        },
+    )
+    assert bad_ret.status_code == 400
+
+    # Return 2 succeeds, then a second return of 1 must fail (cumulative check)
+    ok_ret = client.post(
+        "/api/v1/fulfillment/returns",
+        headers=auth_headers,
+        json={
+            "order_id": o2["id"],
+            "warehouse_id": wh["id"],
+            "items": [{"order_item_id": item_id, "return_qty": "2", "return_type": 1, "quality_status": 1}],
+        },
+    )
+    assert ok_ret.status_code == 201
+
+    dup_ret = client.post(
+        "/api/v1/fulfillment/returns",
+        headers=auth_headers,
+        json={
+            "order_id": o2["id"],
+            "warehouse_id": wh["id"],
+            "items": [{"order_item_id": item_id, "return_qty": "1", "return_type": 1, "quality_status": 1}],
+        },
+    )
+    assert dup_ret.status_code == 400

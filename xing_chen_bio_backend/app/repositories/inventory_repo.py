@@ -1,0 +1,108 @@
+"""Inventory repository aligned with `inventory_batch` (FEFO row-lock & expiry alerts)."""
+
+from __future__ import annotations
+
+from datetime import date, timedelta
+from typing import Any
+
+from sqlalchemy import asc, case, func, select
+
+from app.core.constants import DELETED_AT_ZERO
+from app.extensions import db
+from app.models.inventory import InventoryBatch
+from app.repositories.base import BaseRepository
+from app.utils.date_util import today_utc
+
+
+class InventoryRepository(BaseRepository[InventoryBatch]):
+    """Specialized queries over `inventory_batch` using `idx_batch_fefo`."""
+
+    def __init__(self) -> None:
+        super().__init__(InventoryBatch)
+
+    def get_batch_by_key(
+        self,
+        *,
+        company_id: int,
+        warehouse_id: int,
+        sku_id: int,
+        batch_no: str,
+    ) -> InventoryBatch | None:
+        stmt = self.base_query(company_id=company_id).where(
+            InventoryBatch.warehouse_id == warehouse_id,
+            InventoryBatch.sku_id == sku_id,
+            InventoryBatch.batch_no == batch_no,
+        )
+        return db.session.scalars(stmt).first()
+
+    def list_fefo_candidates(
+        self,
+        *,
+        company_id: int,
+        warehouse_id: int,
+        sku_id: int,
+        for_update: bool = True,
+        today: date | None = None,
+    ) -> list[InventoryBatch]:
+        """Fetch non-expired batches with available_qty > 0 ordered by earliest expire_date."""
+        ref_date = today or today_utc()
+        null_last = case((InventoryBatch.expire_date.is_(None), 1), else_=0)
+        stmt = (
+            self.base_query(company_id=company_id)
+            .where(
+                InventoryBatch.warehouse_id == warehouse_id,
+                InventoryBatch.sku_id == sku_id,
+                InventoryBatch.available_qty > 0,
+                (InventoryBatch.expire_date.is_(None)) | (InventoryBatch.expire_date >= ref_date),
+            )
+            .order_by(asc(null_last), asc(InventoryBatch.expire_date), asc(InventoryBatch.id))
+        )
+        if for_update:
+            stmt = stmt.with_for_update()
+        return list(db.session.scalars(stmt).all())
+
+    def list_near_expiry_batches(
+        self,
+        *,
+        company_id: int,
+        warning_days: int = 90,
+        warehouse_id: int | None = None,
+        ref_date: date | None = None,
+    ) -> list[InventoryBatch]:
+        current = ref_date or today_utc()
+        cutoff = current + timedelta(days=warning_days)
+        stmt = (
+            self.base_query(company_id=company_id)
+            .where(
+                InventoryBatch.stock_qty > 0,
+                InventoryBatch.expire_date.is_not(None),
+                InventoryBatch.expire_date <= cutoff,
+            )
+            .order_by(asc(InventoryBatch.expire_date), asc(InventoryBatch.id))
+        )
+        if warehouse_id is not None:
+            stmt = stmt.where(InventoryBatch.warehouse_id == warehouse_id)
+        return list(db.session.scalars(stmt).all())
+
+    def sum_stock_by_sku(
+        self,
+        *,
+        company_id: int,
+        warehouse_id: int | None = None,
+    ) -> list[dict[str, Any]]:
+        stmt = (
+            select(
+                InventoryBatch.sku_id,
+                func.sum(InventoryBatch.stock_qty).label("stock_qty"),
+                func.sum(InventoryBatch.available_qty).label("available_qty"),
+                func.sum(InventoryBatch.locked_qty).label("locked_qty"),
+            )
+            .where(
+                InventoryBatch.company_id == company_id,
+                InventoryBatch.deleted_at == DELETED_AT_ZERO,
+            )
+            .group_by(InventoryBatch.sku_id)
+        )
+        if warehouse_id is not None:
+            stmt = stmt.where(InventoryBatch.warehouse_id == warehouse_id)
+        return [dict(r) for r in db.session.execute(stmt).mappings().all()]

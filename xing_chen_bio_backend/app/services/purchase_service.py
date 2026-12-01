@@ -1,0 +1,279 @@
+"""Purchase service: full CRUD, receiving, and cancellation over `purchase_order`."""
+
+from __future__ import annotations
+
+from decimal import Decimal
+from typing import Any
+
+from sqlalchemy import func, select
+
+from app.core.constants import DELETED_AT_ZERO, DocPrefix, InventoryRefType, PurchaseStatus
+from app.core.exceptions import BusinessError, NotFoundError
+from app.extensions import db
+from app.models.inventory import InventoryBatch
+from app.models.purchase import PurchaseOrder, PurchaseOrderItem
+from app.schemas.inventory import BatchInboundSchema
+from app.schemas.purchase import (
+    PurchaseOrderCreateSchema,
+    PurchaseOrderQuerySchema,
+    PurchaseOrderUpdateSchema,
+    PurchaseReceiveSchema,
+)
+from app.services.inventory_service import InventoryService
+from app.utils.codegen import generate_doc_no
+
+
+class PurchaseService:
+    """Procurement order creation, querying, partial/full batch receipt, and cancellation."""
+
+    def __init__(self) -> None:
+        self.inventory_service = InventoryService()
+
+    def create_purchase_order(
+        self,
+        *,
+        company_id: int,
+        payload: PurchaseOrderCreateSchema,
+        employee_id: int | None = None,
+    ) -> dict[str, Any]:
+        po = PurchaseOrder(
+            company_id=company_id,
+            purchase_no=generate_doc_no(DocPrefix.PURCHASE.value),
+            supplier_id=payload.supplier_id,
+            warehouse_id=payload.warehouse_id,
+            employee_id=employee_id,
+            shipping_fee=payload.shipping_fee,
+            status=PurchaseStatus.PENDING_INBOUND.value,
+            expect_arrive_date=payload.expect_arrive_date,
+            remark=payload.remark,
+        )
+        db.session.add(po)
+        db.session.flush()
+
+        total = Decimal("0.00")
+        items: list[PurchaseOrderItem] = []
+        for item_in in payload.items:
+            total_price = (item_in.quantity * item_in.unit_price).quantize(Decimal("0.01"))
+            total += total_price
+            item = PurchaseOrderItem(
+                company_id=company_id,
+                purchase_id=po.id,
+                sku_id=item_in.sku_id,
+                quote_id=item_in.quote_id,
+                quantity=item_in.quantity,
+                unit_price=item_in.unit_price,
+                total_price=total_price,
+                inbound_qty=Decimal("0.0000"),
+                remark=item_in.remark,
+            )
+            db.session.add(item)
+            items.append(item)
+
+        po.total_amount = total
+        db.session.commit()
+
+        res = po.to_dict()
+        res["items"] = [i.to_dict() for i in items]
+        return res
+
+    def list_purchase_orders(
+        self,
+        *,
+        company_id: int,
+        query: PurchaseOrderQuerySchema,
+    ) -> tuple[list[dict[str, Any]], int]:
+        stmt = select(PurchaseOrder).where(
+            PurchaseOrder.company_id == company_id,
+            PurchaseOrder.deleted_at == DELETED_AT_ZERO,
+        )
+        if query.supplier_id is not None:
+            stmt = stmt.where(PurchaseOrder.supplier_id == query.supplier_id)
+        if query.warehouse_id is not None:
+            stmt = stmt.where(PurchaseOrder.warehouse_id == query.warehouse_id)
+        if query.status is not None:
+            stmt = stmt.where(PurchaseOrder.status == query.status)
+        if query.keyword:
+            stmt = stmt.where(PurchaseOrder.purchase_no.ilike(f"%{query.keyword}%"))
+        total = int(db.session.scalar(select(func.count()).select_from(stmt.subquery())) or 0)
+        offset = (query.page - 1) * query.page_size
+        rows = db.session.scalars(
+            stmt.order_by(PurchaseOrder.id.desc()).offset(offset).limit(query.page_size)
+        ).all()
+        return [r.to_dict() for r in rows], total
+
+    def get_purchase_detail(self, *, company_id: int, po_id: int) -> dict[str, Any]:
+        po = db.session.scalars(
+            select(PurchaseOrder).where(
+                PurchaseOrder.id == po_id,
+                PurchaseOrder.company_id == company_id,
+                PurchaseOrder.deleted_at == DELETED_AT_ZERO,
+            )
+        ).first()
+        if po is None:
+            raise NotFoundError("采购单不存在")
+        items = db.session.scalars(
+            select(PurchaseOrderItem).where(
+                PurchaseOrderItem.company_id == company_id,
+                PurchaseOrderItem.purchase_id == po.id,
+                PurchaseOrderItem.deleted_at == DELETED_AT_ZERO,
+            )
+        ).all()
+        batches = db.session.scalars(
+            select(InventoryBatch).where(
+                InventoryBatch.company_id == company_id,
+                InventoryBatch.purchase_order_id == po.id,
+                InventoryBatch.deleted_at == DELETED_AT_ZERO,
+            )
+        ).all()
+        data = po.to_dict()
+        data["items"] = [i.to_dict() for i in items]
+        data["batches"] = [b.to_dict() for b in batches]
+        return data
+
+    def update_purchase_order(
+        self,
+        *,
+        company_id: int,
+        po_id: int,
+        payload: PurchaseOrderUpdateSchema,
+    ) -> dict[str, Any]:
+        po = db.session.scalars(
+            select(PurchaseOrder).where(
+                PurchaseOrder.id == po_id,
+                PurchaseOrder.company_id == company_id,
+                PurchaseOrder.deleted_at == DELETED_AT_ZERO,
+            )
+        ).first()
+        if po is None:
+            raise NotFoundError("采购单不存在")
+        if po.status in {PurchaseStatus.ALL_INBOUND.value, PurchaseStatus.CANCELLED.value}:
+            raise BusinessError("已完成入库或已取消的采购单不允许编辑")
+        for k, v in payload.model_dump(exclude_none=True).items():
+            setattr(po, k, v)
+        db.session.commit()
+        return po.to_dict()
+
+    def cancel_purchase_order(self, *, company_id: int, po_id: int) -> dict[str, Any]:
+        po = db.session.scalars(
+            select(PurchaseOrder).where(
+                PurchaseOrder.id == po_id,
+                PurchaseOrder.company_id == company_id,
+                PurchaseOrder.deleted_at == DELETED_AT_ZERO,
+            )
+        ).first()
+        if po is None:
+            raise NotFoundError("采购单不存在")
+        if po.status != PurchaseStatus.PENDING_INBOUND.value:
+            raise BusinessError("仅待入库状态的采购单可直接取消")
+        po.status = PurchaseStatus.CANCELLED.value
+        db.session.commit()
+        return po.to_dict()
+
+    def delete_purchase_order(self, *, company_id: int, po_id: int) -> None:
+        po = db.session.scalars(
+            select(PurchaseOrder).where(
+                PurchaseOrder.id == po_id,
+                PurchaseOrder.company_id == company_id,
+                PurchaseOrder.deleted_at == DELETED_AT_ZERO,
+            )
+        ).first()
+        if po is None:
+            raise NotFoundError("采购单不存在")
+        if po.status in {PurchaseStatus.PARTIAL_INBOUND.value, PurchaseStatus.ALL_INBOUND.value}:
+            raise BusinessError("已有入库记录的采购单不允许删除")
+        po.soft_delete()
+        po_items = db.session.scalars(
+            select(PurchaseOrderItem).where(
+                PurchaseOrderItem.company_id == company_id,
+                PurchaseOrderItem.purchase_id == po.id,
+                PurchaseOrderItem.deleted_at == DELETED_AT_ZERO,
+            )
+        ).all()
+        for item in po_items:
+            item.soft_delete()
+        db.session.commit()
+
+    def receive_purchase_order(
+        self,
+        *,
+        company_id: int,
+        po_id: int,
+        payload: PurchaseReceiveSchema,
+        operator_id: int | None = None,
+    ) -> dict[str, Any]:
+        po = db.session.scalars(
+            select(PurchaseOrder)
+            .where(
+                PurchaseOrder.id == po_id,
+                PurchaseOrder.company_id == company_id,
+                PurchaseOrder.deleted_at == DELETED_AT_ZERO,
+            )
+            .with_for_update()
+        ).first()
+        if po is None:
+            raise NotFoundError("采购单不存在")
+        if po.status == PurchaseStatus.CANCELLED.value:
+            raise BusinessError("已取消的采购单不能入库")
+
+        po_items = {
+            item.id: item
+            for item in db.session.scalars(
+                select(PurchaseOrderItem).where(
+                    PurchaseOrderItem.purchase_id == po.id,
+                    PurchaseOrderItem.company_id == company_id,
+                    PurchaseOrderItem.deleted_at == DELETED_AT_ZERO,
+                )
+            ).all()
+        }
+
+        created_batches: list[dict[str, Any]] = []
+        try:
+            for rec in payload.items:
+                po_item = po_items.get(rec.purchase_item_id)
+                if po_item is None:
+                    raise NotFoundError(f"采购明细 {rec.purchase_item_id} 不存在")
+                new_inbound = Decimal(po_item.inbound_qty or Decimal("0")) + rec.inbound_qty
+                if new_inbound > Decimal(po_item.quantity):
+                    raise BusinessError(f"SKU({po_item.sku_id}) 入库数量超出采购数量")
+                po_item.inbound_qty = new_inbound
+
+                batch_dict = self.inventory_service.inbound_batch(
+                    company_id=company_id,
+                    payload=BatchInboundSchema(
+                        warehouse_id=po.warehouse_id,
+                        sku_id=po_item.sku_id,
+                        batch_no=rec.batch_no,
+                        supplier_id=po.supplier_id,
+                        qty=rec.inbound_qty,
+                        purchase_price=Decimal(po_item.unit_price),
+                        purchase_order_id=po.id,
+                        purchase_item_id=po_item.id,
+                        production_date=rec.production_date,
+                        expire_date=rec.expire_date,
+                        ref_type=InventoryRefType.PURCHASE.value,
+                        ref_id=po.id,
+                        remark=payload.remark,
+                    ),
+                    operator_id=operator_id,
+                    commit=False,
+                )
+                created_batches.append(batch_dict)
+
+            all_received = all(
+                Decimal(i.inbound_qty or Decimal("0")) >= Decimal(i.quantity)
+                for i in po_items.values()
+            )
+            po.status = (
+                PurchaseStatus.ALL_INBOUND.value
+                if all_received
+                else PurchaseStatus.PARTIAL_INBOUND.value
+            )
+            db.session.commit()
+        except Exception:
+            db.session.rollback()
+            raise
+
+        return {
+            "purchase_order": po.to_dict(),
+            "received_batches": created_batches,
+        }

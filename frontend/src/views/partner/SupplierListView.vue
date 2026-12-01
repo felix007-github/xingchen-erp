@@ -1,0 +1,187 @@
+<template>
+  <div class="page-card">
+    <el-tabs v-model="activeTab">
+      <el-tab-pane label="供应商档案" name="suppliers">
+        <div class="page-toolbar">
+          <div class="page-toolbar-left">
+            <el-input v-model="keyword" placeholder="供应商名称 / 信用代码" clearable style="width: 240px" @keyup.enter="loadSuppliers" />
+            <el-button type="primary" @click="loadSuppliers">查询</el-button>
+          </div>
+          <el-button type="primary" @click="supDialog = true">新增供应商</el-button>
+        </div>
+
+        <el-table :data="suppliers" stripe size="small">
+          <el-table-column prop="id" label="ID" width="70" />
+          <el-table-column prop="supplier_name" label="供应商全称" min-width="200" />
+          <el-table-column prop="contact_person" label="联系人" width="100" />
+          <el-table-column prop="contact_phone" label="联系电话" width="130" />
+          <el-table-column prop="bank_name" label="开户行" width="150" show-overflow-tooltip />
+          <el-table-column prop="credit_code" label="信用代码" width="160" class-name="mono" />
+          <el-table-column label="操作" width="90">
+            <template #default="{ row }">
+              <el-button link type="danger" size="small" @click="removeSupplier(row.id)">删除</el-button>
+            </template>
+          </el-table-column>
+        </el-table>
+      </el-tab-pane>
+
+      <el-tab-pane label="供应商报价台账" name="quotes">
+        <div class="page-toolbar">
+          <div class="page-toolbar-left">
+            <el-checkbox v-model="activeOnly" @change="loadQuotes">仅看当前有效报价</el-checkbox>
+          </div>
+          <el-button type="primary" @click="quoteDialog = true">登记报价</el-button>
+        </div>
+
+        <el-table :data="quotes" stripe size="small">
+          <el-table-column prop="quote_no" label="报价单号" width="155" class-name="mono" />
+          <el-table-column prop="supplier_id" label="供应商ID" width="90" />
+          <el-table-column prop="sku_id" label="SKU ID" width="90" />
+          <el-table-column label="报价单价" width="110" align="right">
+            <template #default="{ row }">{{ formatMoney(row.quote_price) }}</template>
+          </el-table-column>
+          <el-table-column label="含税" width="75">
+            <template #default="{ row }">{{ row.is_tax_included === 1 ? "含税" : "不含" }}</template>
+          </el-table-column>
+          <el-table-column prop="min_order_qty" label="MOQ" width="85" align="right" />
+          <el-table-column prop="valid_start_date" label="生效日" width="110" />
+          <el-table-column prop="valid_end_date" label="截止日" width="110">
+            <template #default="{ row }">{{ row.valid_end_date || "长期有效" }}</template>
+          </el-table-column>
+          <el-table-column label="状态" width="85">
+            <template #default="{ row }">
+              <el-tag :type="row.status === 1 ? 'success' : 'info'" size="small">
+                {{ row.status === 1 ? "有效" : "作废" }}
+              </el-tag>
+            </template>
+          </el-table-column>
+          <el-table-column label="操作" width="85">
+            <template #default="{ row }">
+              <el-button v-if="row.status === 1" link type="danger" size="small" @click="voidQuote(row.id)">作废</el-button>
+            </template>
+          </el-table-column>
+        </el-table>
+      </el-tab-pane>
+    </el-tabs>
+
+    <el-dialog v-model="supDialog" title="新增供应商" width="520px">
+      <el-form :model="supForm" label-width="110px">
+        <el-form-item label="供应商全称" required><el-input v-model="supForm.supplier_name" /></el-form-item>
+        <el-form-item label="联系人"><el-input v-model="supForm.contact_person" /></el-form-item>
+        <el-form-item label="联系电话"><el-input v-model="supForm.contact_phone" /></el-form-item>
+        <el-form-item label="开户银行"><el-input v-model="supForm.bank_name" /></el-form-item>
+        <el-form-item label="对公账号"><el-input v-model="supForm.bank_account" /></el-form-item>
+        <el-form-item label="联行号"><el-input v-model="supForm.bank_cnaps" /></el-form-item>
+        <el-form-item label="统一信用代码"><el-input v-model="supForm.credit_code" /></el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="supDialog = false">取消</el-button>
+        <el-button type="primary" @click="submitSupplier">保存</el-button>
+      </template>
+    </el-dialog>
+
+    <el-dialog v-model="quoteDialog" title="登记供应商报价" width="480px">
+      <el-form :model="quoteForm" label-width="100px">
+        <el-form-item label="供应商" required>
+          <el-select v-model="quoteForm.supplier_id" style="width: 100%">
+            <el-option v-for="s in suppliers" :key="s.id" :label="s.supplier_name" :value="s.id" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="SKU ID" required><el-input-number v-model="quoteForm.sku_id" :min="1" style="width: 100%" /></el-form-item>
+        <el-form-item label="报价单价" required><el-input-number v-model="quoteForm.quote_price" :min="0.01" :precision="4" style="width: 100%" /></el-form-item>
+        <el-form-item label="最小起订量"><el-input-number v-model="quoteForm.min_order_qty" :min="0.01" style="width: 100%" /></el-form-item>
+        <el-form-item label="是否含税">
+          <el-radio-group v-model="quoteForm.is_tax_included">
+            <el-radio :value="1">含税</el-radio>
+            <el-radio :value="0">不含税</el-radio>
+          </el-radio-group>
+        </el-form-item>
+        <el-form-item label="备注"><el-input v-model="quoteForm.remark" /></el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="quoteDialog = false">取消</el-button>
+        <el-button type="primary" @click="submitQuote">保存</el-button>
+      </template>
+    </el-dialog>
+  </div>
+</template>
+
+<script setup lang="ts">
+import { onMounted, reactive, ref } from "vue";
+import { ElMessage } from "element-plus";
+import { partnerApi } from "@/api/partner";
+import type { Supplier, SupplierQuote } from "@/types/api";
+import { formatMoney } from "@/utils/format";
+import { confirmAction } from "@/utils/confirm";
+
+const activeTab = ref("suppliers");
+const keyword = ref("");
+const activeOnly = ref(false);
+
+const suppliers = ref<Supplier[]>([]);
+const quotes = ref<SupplierQuote[]>([]);
+
+const supDialog = ref(false);
+const quoteDialog = ref(false);
+
+const supForm = reactive({
+  supplier_name: "",
+  contact_person: "",
+  contact_phone: "",
+  bank_name: "",
+  bank_account: "",
+  bank_cnaps: "",
+  credit_code: "",
+});
+const quoteForm = reactive({
+  supplier_id: undefined as number | undefined,
+  sku_id: 1,
+  quote_price: 100,
+  min_order_qty: 1,
+  is_tax_included: 1,
+  remark: "",
+});
+
+async function loadSuppliers() {
+  const res = await partnerApi.listSuppliers({ page_size: 100, keyword: keyword.value || undefined });
+  suppliers.value = res.items;
+}
+
+async function loadQuotes() {
+  const res = await partnerApi.listQuotes({ page_size: 100, active_only: activeOnly.value });
+  quotes.value = res.items;
+}
+
+async function submitSupplier() {
+  await partnerApi.createSupplier(supForm);
+  supDialog.value = false;
+  ElMessage.success("供应商已创建");
+  await loadSuppliers();
+}
+
+async function removeSupplier(id: number) {
+  if (!(await confirmAction("确认删除该供应商？", "删除供应商"))) return;
+  await partnerApi.deleteSupplier(id);
+  ElMessage.success("已删除");
+  await loadSuppliers();
+}
+
+async function submitQuote() {
+  await partnerApi.createQuote(quoteForm);
+  quoteDialog.value = false;
+  ElMessage.success("报价已登记");
+  await loadQuotes();
+}
+
+async function voidQuote(id: number) {
+  if (!(await confirmAction("确认作废该供应商报价？", "作废报价"))) return;
+  await partnerApi.voidQuote(id);
+  ElMessage.success("报价已作废");
+  await loadQuotes();
+}
+
+onMounted(() => {
+  loadSuppliers();
+  loadQuotes();
+});
+</script>

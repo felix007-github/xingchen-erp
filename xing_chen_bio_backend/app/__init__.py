@@ -1,0 +1,66 @@
+"""Flask application factory."""
+
+from __future__ import annotations
+
+import os
+from typing import Any
+
+from flask import Flask
+
+from app.api import register_blueprints
+from app.config import CONFIG_MAP, DevelopmentConfig
+from app.core.exceptions import register_error_handlers
+from app.core.logging import configure_logging
+from app.core.middleware import register_middlewares
+from app.core.openapi import register_openapi
+from app.extensions import cors, db, jwt, migrate, redis_client
+
+
+def create_app(
+    config_name: str | None = None,
+    *,
+    config_overrides: dict[str, Any] | None = None,
+) -> Flask:
+    """Create and configure the Flask application instance."""
+    app = Flask(__name__)
+
+    env_name = (config_name or os.getenv("FLASK_ENV", "development")).lower()
+    config_cls = CONFIG_MAP.get(env_name, DevelopmentConfig)
+    app.config.from_object(config_cls)
+    if config_overrides:
+        app.config.update(config_overrides)
+
+    # 1. Logging
+    configure_logging(app)
+
+    # 2. Extensions
+    db.init_app(app)
+    migrate.init_app(app, db)
+    cors.init_app(app, resources={r"/api/*": {"origins": app.config.get("CORS_ORIGINS", "*")}})
+    jwt.init_app(app)
+    redis_client.init_app(app)
+
+    # 3. Register ORM models so Alembic detects all tables
+    with app.app_context():
+        import app.models  # noqa: F401
+
+    # 4. Middlewares & Error handlers
+    register_middlewares(app)
+    register_error_handlers(app)
+
+    # 5. API Blueprints & OpenAPI / Swagger UI
+    register_blueprints(app)
+    register_openapi(app)
+
+    # 6. CLI Commands
+    _register_cli(app)
+
+    return app
+
+
+def _register_cli(app: Flask) -> None:
+    from scripts.init_dicts import register_init_dicts_cli
+    from scripts.sync_customer_order_cnt import register_sync_customer_cli
+
+    register_init_dicts_cli(app)
+    register_sync_customer_cli(app)

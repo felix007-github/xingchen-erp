@@ -1,0 +1,147 @@
+"""Global constants and enumerations strictly aligned with xing_chen_bio MySQL DDL."""
+
+from __future__ import annotations
+
+from datetime import datetime
+from enum import IntEnum, StrEnum
+
+# Soft-delete sentinel matching MySQL `deleted_at DATETIME NOT NULL DEFAULT '1970-01-01 00:00:00'`
+DELETED_AT_ZERO = datetime(1970, 1, 1, 0, 0, 0)
+
+# Global shared records convention (product, product_sku, supplier, supplier_quote, sys_dict)
+GLOBAL_COMPANY_ID = 0
+GLOBAL_DICT_COMPANY_ID = 0
+
+DEFAULT_PAGE = 1
+DEFAULT_PAGE_SIZE = 20
+MAX_PAGE_SIZE = 200
+
+
+class OrderStatus(StrEnum):
+    PENDING = "PENDING"  # 待付款
+    PAID = "PAID"  # 已付款
+    DELIVERED = "DELIVERED"  # 已发货
+    FINISHED = "FINISHED"  # 已完结
+    CANCELLED = "CANCELLED"  # 已取消
+
+
+class OrderType(StrEnum):
+    NORMAL = "NORMAL"  # 正常订单
+    BRUSH = "BRUSH"  # 刷单
+
+
+class DeliveryStatus(StrEnum):
+    PENDING = "PENDING"  # 待发货
+    SHIPPED = "SHIPPED"  # 已发货
+    SIGNED = "SIGNED"  # 已签收
+
+
+class DeliveryType(StrEnum):
+    SELF = "SELF"  # 自仓发货
+    DROP_SHIP = "DROP_SHIP"  # 供应商代发
+
+
+class InventoryLogType(StrEnum):
+    IN = "IN"  # 入库
+    OUT = "OUT"  # 出库
+    LOCK = "LOCK"  # 锁定
+    UNLOCK = "UNLOCK"  # 解锁
+    RETURN = "RETURN"  # 退货回库
+
+
+class InventoryRefType(StrEnum):
+    ORDER = "ORDER"
+    PURCHASE = "PURCHASE"
+    RETURN = "RETURN"
+
+
+class PurchaseStatus(IntEnum):
+    PENDING_INBOUND = 1  # 待入库
+    PARTIAL_INBOUND = 2  # 部分入库
+    ALL_INBOUND = 3  # 全部入库
+    CANCELLED = 4  # 已取消
+
+
+class ReturnStatus(StrEnum):
+    APPLY = "APPLY"  # 申请中
+    RECEIVED = "RECEIVED"  # 已签收
+    STORED = "STORED"  # 已入库
+    REFUNDED = "REFUNDED"  # 已退款
+    REJECTED = "REJECTED"  # 已拒绝
+
+
+class ReturnType(IntEnum):
+    RETURN_AND_REFUND = 1  # 退货退款
+    REFUND_ONLY = 2  # 仅退款
+
+
+class QualityStatus(IntEnum):
+    GOOD_RESTOCK = 1  # 良品回库
+    DEFECT_QUARANTINE = 2  # 次品隔离
+    SCRAP = 3  # 报损销毁
+
+
+class SampleStatus(StrEnum):
+    INIT = "INIT"  # 待处理
+    PROCESSING = "PROCESSING"  # 制作中
+    SHIPPED = "SHIPPED"  # 已寄出
+    FINISHED = "FINISHED"  # 已完成
+    CANCELLED = "CANCELLED"  # 已取消
+
+
+class OrderPayStatus(IntEnum):
+    UNPAID = 0
+    PAID = 1
+
+
+class PaymentRecordStatus(IntEnum):
+    PENDING = 0  # 待支付
+    SUCCESS = 1  # 支付成功
+    FAIL = 2  # 支付失败
+
+
+class RefundStatus(StrEnum):
+    PROCESSING = "PROCESSING"
+    SUCCESS = "SUCCESS"
+    FAIL = "FAIL"
+
+
+class CustomerType(IntEnum):
+    FACTORY = 1  # 工厂客户
+    INDIVIDUAL = 2  # 个人客户
+
+
+class CustomerLevel(StrEnum):
+    NORMAL = "NORMAL"
+    VIP = "VIP"
+    SVIP = "SVIP"
+
+
+class ContactRelType(StrEnum):
+    CUSTOMER = "CUSTOMER"
+    SUPPLIER = "SUPPLIER"
+
+
+class PlatformType(StrEnum):
+    ALIBABA_1688 = "1688"
+    TMALL = "TMALL"
+    DOUYIN = "DOUYIN"
+    OFFLINE = "OFFLINE"
+
+
+class DataScope(StrEnum):
+    SELF = "SELF"  # 仅本人数据
+    SHOP = "SHOP"  # 本店铺数据
+    COMPANY = "COMPANY"  # 全公司数据
+
+
+class DocPrefix(StrEnum):
+    ORDER = "ORD"
+    PURCHASE = "PO"
+    DELIVERY = "DN"
+    RETURN = "RN"
+    SAMPLE = "SMP"
+    PAYMENT = "PAY"
+    REFUND = "REF"
+    QUOTE = "QT"
+    BATCH = "BAT"

@@ -1,0 +1,128 @@
+"""Partner schemas aligned with customer, company_contact, customer_shop_rel, supplier, supplier_quote."""
+
+from __future__ import annotations
+
+from datetime import date
+from decimal import Decimal
+
+from pydantic import Field
+
+from app.core.constants import ContactRelType, CustomerLevel, CustomerType
+from app.schemas.base import AppSchema, PaginationQuery
+
+
+class CompanyContactInput(AppSchema):
+    contact_name: str = Field(..., min_length=1, max_length=50)
+    contact_phone: str = ""
+    position: str = ""
+    is_default: int = Field(default=0, ge=0, le=1)
+    remark: str = ""
+
+
+class CompanyContactUpdateSchema(AppSchema):
+    contact_name: str | None = Field(default=None, min_length=1, max_length=50)
+    contact_phone: str | None = None
+    position: str | None = None
+    is_default: int | None = Field(default=None, ge=0, le=1)
+    remark: str | None = None
+
+
+class CompanyContactCreateSchema(CompanyContactInput):
+    rel_type: ContactRelType
+    rel_id: int
+
+
+class CustomerCreateSchema(AppSchema):
+    customer_type: CustomerType = CustomerType.FACTORY
+    customer_name: str = Field(..., min_length=1, max_length=255)
+    license_name: str = ""
+    credit_code: str = ""
+    contact_person: str = ""
+    phone: str = ""
+    level: CustomerLevel = CustomerLevel.NORMAL
+    contacts: list[CompanyContactInput] = Field(default_factory=list)
+
+
+class CustomerUpdateSchema(AppSchema):
+    customer_type: CustomerType | None = None
+    customer_name: str | None = Field(default=None, min_length=1, max_length=255)
+    license_name: str | None = None
+    credit_code: str | None = None
+    contact_person: str | None = None
+    phone: str | None = None
+    level: CustomerLevel | None = None
+    status: int | None = Field(default=None, ge=0, le=1)
+
+
+class CustomerShopBindSchema(AppSchema):
+    shop_id: int
+
+
+class CustomerMergeSchema(AppSchema):
+    source_customer_ids: list[int] = Field(..., min_length=1)
+    target_customer_id: int
+
+
+class CustomerQuerySchema(PaginationQuery):
+    customer_type: int | None = None
+    level: str | None = None
+    status: int | None = None
+
+
+class SupplierCreateSchema(AppSchema):
+    supplier_name: str = Field(..., min_length=1, max_length=255)
+    contact_person: str = ""
+    contact_phone: str = ""
+    address: str = ""
+    bank_name: str = ""
+    bank_account: str = ""
+    bank_cnaps: str = ""
+    credit_code: str = ""
+    registered_capital: str = ""
+    is_global: bool = False
+
+
+class SupplierUpdateSchema(AppSchema):
+    supplier_name: str | None = Field(default=None, min_length=1, max_length=255)
+    contact_person: str | None = None
+    contact_phone: str | None = None
+    address: str | None = None
+    bank_name: str | None = None
+    bank_account: str | None = None
+    bank_cnaps: str | None = None
+    credit_code: str | None = None
+    registered_capital: str | None = None
+    status: int | None = Field(default=None, ge=0, le=1)
+
+
+class SupplierQuerySchema(PaginationQuery):
+    status: int | None = None
+
+
+class SupplierQuoteCreateSchema(AppSchema):
+    supplier_id: int
+    sku_id: int
+    quote_price: Decimal = Field(..., gt=0)
+    is_tax_included: int = Field(default=1, ge=0, le=1)
+    min_order_qty: Decimal = Field(default=Decimal("1.0000"), gt=0)
+    quote_date: date | None = None
+    valid_start_date: date | None = None
+    valid_end_date: date | None = None
+    remark: str = ""
+    is_global: bool = False
+
+
+class SupplierQuoteUpdateSchema(AppSchema):
+    quote_price: Decimal | None = Field(default=None, gt=0)
+    is_tax_included: int | None = Field(default=None, ge=0, le=1)
+    min_order_qty: Decimal | None = Field(default=None, gt=0)
+    valid_start_date: date | None = None
+    valid_end_date: date | None = None
+    status: int | None = Field(default=None, ge=0, le=1)
+    remark: str | None = None
+
+
+class SupplierQuoteQuerySchema(PaginationQuery):
+    supplier_id: int | None = None
+    sku_id: int | None = None
+    active_only: bool = False

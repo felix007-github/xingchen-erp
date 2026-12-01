@@ -1,0 +1,39 @@
+import { http } from "@/utils/request";
+import type {
+  BrushOrderCost,
+  OrderInfo,
+  OrderPayment,
+  PaginatedData,
+  Refund,
+  SalesPerformanceRow,
+} from "@/types/api";
+
+export const orderApi = {
+  list: (params?: Record<string, unknown>) =>
+    http.get<PaginatedData<OrderInfo>>("/orders", params),
+  get: (id: number) => http.get<OrderInfo>(`/orders/${id}`),
+  create: (data: Record<string, unknown>) => http.post<OrderInfo>("/orders", data),
+  assignSales: (id: number, employeeId: number) =>
+    http.patch<OrderInfo>(`/orders/${id}/assign-sales`, { employee_id: employeeId }),
+  finish: (id: number) => http.patch<OrderInfo>(`/orders/${id}/finish`),
+  cancel: (id: number) => http.patch<OrderInfo>(`/orders/${id}/cancel`),
+  delete: (id: number) => http.delete(`/orders/${id}`),
+  salesPerformance: (params?: Record<string, unknown>) =>
+    http.get<SalesPerformanceRow[]>("/orders/sales-performance", params),
+
+  listPayments: (params?: Record<string, unknown>) =>
+    http.get<PaginatedData<OrderPayment>>("/orders/payments", params),
+  createPayment: (data: Record<string, unknown>) =>
+    http.post<OrderPayment>("/orders/payments", data),
+
+  listRefunds: (params?: Record<string, unknown>) =>
+    http.get<PaginatedData<Refund>>("/orders/refunds", params),
+  createRefund: (data: Record<string, unknown>) => http.post<Refund>("/orders/refunds", data),
+
+  listBrushCosts: (params?: Record<string, unknown>) =>
+    http.get<PaginatedData<BrushOrderCost>>("/orders/brush-costs", params),
+  createBrushCost: (data: Record<string, unknown>) =>
+    http.post<BrushOrderCost>("/orders/brush-costs", data),
+  settleBrushCost: (id: number) =>
+    http.patch<BrushOrderCost>(`/orders/brush-costs/${id}/settle`),
+};

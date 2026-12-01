@@ -1,0 +1,131 @@
+"""Order models strictly mapped 1:1 to order_info, order_item, order_item_batch, brush_order_cost."""
+
+from __future__ import annotations
+
+from datetime import datetime
+from decimal import Decimal
+
+from sqlalchemy import DateTime, Index, Numeric, String, UniqueConstraint
+from sqlalchemy.orm import Mapped, mapped_column
+
+from app.core.constants import OrderStatus, OrderType
+from app.models.base import (
+    BaseModel,
+    CreatedOnlyMixin,
+    SoftDeleteMixin,
+    TenantMixin,
+    TimestampMixin,
+    UBigInt,
+    UTinyInt,
+)
+
+
+class OrderInfo(BaseModel, TenantMixin, TimestampMixin, SoftDeleteMixin):
+    """销售订单主表 (`order_info`)."""
+
+    __tablename__ = "order_info"
+    __table_args__ = (
+        UniqueConstraint("company_id", "order_no", "deleted_at", name="uk_order_company_no"),
+        Index("idx_order_company_shop_status", "company_id", "shop_id", "order_status"),
+        Index("idx_order_company_platformno", "company_id", "platform_order_no"),
+        Index("idx_order_company_customer", "company_id", "customer_id"),
+        Index("idx_order_company_ctime", "company_id", "created_at"),
+        Index("idx_order_company_employee", "company_id", "employee_id"),
+    )
+
+    shop_id: Mapped[int] = mapped_column(UBigInt, nullable=False)
+    platform_order_no: Mapped[str | None] = mapped_column(String(64), nullable=True, default="")
+    order_no: Mapped[str] = mapped_column(String(32), nullable=False)
+    order_type: Mapped[str | None] = mapped_column(
+        String(20), nullable=True, default=OrderType.NORMAL.value
+    )
+    customer_id: Mapped[int | None] = mapped_column(UBigInt, nullable=True)
+    employee_id: Mapped[int | None] = mapped_column(UBigInt, nullable=True)
+    consignee: Mapped[str | None] = mapped_column(String(50), nullable=True, default="")
+    consignee_phone: Mapped[str | None] = mapped_column(String(20), nullable=True, default="")
+    consignee_address: Mapped[str | None] = mapped_column(String(255), nullable=True, default="")
+    pay_amount: Mapped[Decimal] = mapped_column(
+        Numeric(14, 2), nullable=False, default=Decimal("0.00")
+    )
+    order_status: Mapped[str | None] = mapped_column(
+        String(20), nullable=True, default=OrderStatus.PENDING.value
+    )
+    pay_status: Mapped[int | None] = mapped_column(UTinyInt, nullable=True, default=0)
+    is_exclude_stat: Mapped[int | None] = mapped_column(UTinyInt, nullable=True, default=0)
+    remark: Mapped[str | None] = mapped_column(String(500), nullable=True, default="")
+    pay_time: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    delivery_time: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    finish_time: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    cancel_time: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    shipping_cost: Mapped[Decimal] = mapped_column(
+        Numeric(14, 2), nullable=False, default=Decimal("0.00")
+    )
+
+
+class OrderItem(BaseModel, TenantMixin, TimestampMixin, SoftDeleteMixin):
+    """销售订单明细表 (`order_item`)."""
+
+    __tablename__ = "order_item"
+    __table_args__ = (
+        Index("idx_oi_company_order", "company_id", "order_id"),
+        Index("idx_oi_company_sku", "company_id", "sku_id"),
+    )
+
+    order_id: Mapped[int] = mapped_column(UBigInt, nullable=False)
+    sku_id: Mapped[int] = mapped_column(UBigInt, nullable=False)
+    quantity: Mapped[Decimal] = mapped_column(Numeric(14, 4), nullable=False)
+    unit_price: Mapped[Decimal] = mapped_column(Numeric(14, 4), nullable=False)
+    cost_price_snapshot: Mapped[Decimal] = mapped_column(
+        Numeric(14, 4), nullable=False, default=Decimal("0.0000")
+    )
+    cost_source: Mapped[str] = mapped_column(String(20), nullable=False, default="")
+    total_price: Mapped[Decimal] = mapped_column(Numeric(14, 2), nullable=False)
+
+
+class OrderItemBatch(BaseModel, TenantMixin, CreatedOnlyMixin):
+    """订单出库批次关联表 (`order_item_batch`, 无 deleted_at / updated_at)."""
+
+    __tablename__ = "order_item_batch"
+    __table_args__ = (
+        Index("idx_oib_company_item", "company_id", "order_item_id"),
+        Index("idx_oib_company_batch", "company_id", "batch_id"),
+        Index("idx_oib_company_delivery_item", "company_id", "delivery_item_id"),
+    )
+
+    shop_id: Mapped[int] = mapped_column(UBigInt, nullable=False)
+    warehouse_id: Mapped[int] = mapped_column(UBigInt, nullable=False, default=0)
+    order_item_id: Mapped[int] = mapped_column(UBigInt, nullable=False)
+    delivery_item_id: Mapped[int | None] = mapped_column(UBigInt, nullable=True)
+    batch_id: Mapped[int | None] = mapped_column(UBigInt, nullable=True)
+    quantity: Mapped[Decimal] = mapped_column(Numeric(14, 4), nullable=False)
+    cost_price: Mapped[Decimal | None] = mapped_column(
+        Numeric(14, 4), nullable=True, default=Decimal("0.0000")
+    )
+
+
+class BrushOrderCost(BaseModel, TenantMixin, TimestampMixin):
+    """刷单运营费用表 (`brush_order_cost`, 无 deleted_at)."""
+
+    __tablename__ = "brush_order_cost"
+    __table_args__ = (
+        UniqueConstraint("company_id", "order_id", name="uk_boc_company_order"),
+        Index("idx_boc_company_shop_pay", "company_id", "shop_id", "pay_status"),
+    )
+
+    shop_id: Mapped[int] = mapped_column(UBigInt, nullable=False)
+    order_id: Mapped[int] = mapped_column(UBigInt, nullable=False)
+    principal_amount: Mapped[Decimal] = mapped_column(
+        Numeric(14, 2), nullable=False, default=Decimal("0.00")
+    )
+    commission_amount: Mapped[Decimal] = mapped_column(
+        Numeric(14, 2), nullable=False, default=Decimal("0.00")
+    )
+    shipping_cost: Mapped[Decimal] = mapped_column(
+        Numeric(14, 2), nullable=False, default=Decimal("0.00")
+    )
+    total_cost: Mapped[Decimal] = mapped_column(
+        Numeric(14, 2), nullable=False, default=Decimal("0.00")
+    )
+    pay_status: Mapped[int] = mapped_column(UTinyInt, nullable=False, default=0)
+    settled_time: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    remark: Mapped[str | None] = mapped_column(String(255), nullable=True, default="")
